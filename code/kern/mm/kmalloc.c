@@ -77,6 +77,12 @@ static slob_t arena = {.next = &arena, .units = 1};
 static slob_t *slobfree = &arena;
 static bigblock_t *bigblocks;
 
+// SLOB 内部空闲链表当前占用的物理页数。
+// SLOB 把整页切成空闲单元后缓存在自己的链表里，即使所有对象都释放了，
+// 这些页也不会归还给 pmm，但它们仍可被后续 kmalloc 复用，因此做内存
+// 检查时应当与 nr_free_pages() 一起统计，避免把“缓存”误判为泄漏。
+static size_t slob_nr_pages = 0;
+
 static void *__slob_get_free_pages(gfp_t gfp, int order)
 {
 	struct Page *page = alloc_pages(1 << order);
@@ -89,6 +95,7 @@ static void *__slob_get_free_pages(gfp_t gfp, int order)
 
 static inline void __slob_free_pages(unsigned long kva, int order)
 {
+	// kva 是内核虚拟地址(整数形式)，kva2page 需要指针参数，显式转换
 	free_pages(kva2page((void *)kva), 1 << order);
 }
 
@@ -148,6 +155,8 @@ static void *slob_alloc(size_t size, gfp_t gfp, int align)
 			if (!cur)
 				return 0;
 
+			// 记录 SLOB 缓存页；这些页不会再还给 pmm
+			slob_nr_pages++;
 			slob_free(cur, PAGE_SIZE);
 			spin_lock_irqsave(&slob_lock, flags);
 			cur = slobfree;
@@ -209,6 +218,13 @@ size_t
 slob_allocated(void)
 {
 	return 0;
+}
+
+// slob_cached_pages - SLOB 内部缓存的物理页数（详见 kmalloc.h）
+size_t
+slob_cached_pages(void)
+{
+	return slob_nr_pages;
 }
 
 size_t
